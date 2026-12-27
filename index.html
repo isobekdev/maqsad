@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="uz">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Maqsadlarim">
+<title>Maqsad trackeri</title>
+<style>
+:root{--bg:#f4f5f7;--card:#fff;--text:#16181d;--mute:#666c78;--line:#dfe2e8;--ok:#178a4c;--accent:#2f5fd0;--bad:#c0392b}
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#101216;--card:#1a1d23;--text:#eceef2;--mute:#9aa1ad;--line:#30343d;--ok:#2fae68;--accent:#6c95f5;--bad:#f07565;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#101216;--card:#1a1d23;--text:#eceef2;--mute:#9aa1ad;--line:#30343d;--ok:#2fae68;--accent:#6c95f5;--bad:#f07565;color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;background:var(--bg);color:var(--text);font:16px/1.4 system-ui,sans-serif}
+main{max-width:480px;margin:auto;padding-block:16px 40px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+h1{font-size:22px;margin:4px 0}h2{font-size:18px;margin:0;overflow-wrap:anywhere}
+.mute{color:var(--mute);font-size:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin-top:12px}
+button,input{font:inherit;color:inherit;border-radius:10px;border:1px solid var(--line);background:var(--card);min-height:44px;padding:8px 12px}
+input{width:100%;min-width:0}button{cursor:pointer}
+.row{display:flex;gap:8px;align-items:center}
+.big{width:100%;font-weight:600;background:var(--accent);border-color:var(--accent);color:#fff;margin-top:10px}
+.big.done{background:var(--ok);border-color:var(--ok)}
+.week{display:grid;grid-template-columns:repeat(7,1fr);gap:5px;margin-top:10px;text-align:center;font-size:12px;color:var(--mute)}
+.day{height:32px;line-height:30px;border:1px solid var(--line);border-radius:8px;margin-top:3px}
+.day.on{background:var(--ok);border-color:var(--ok);color:#fff}
+.day.none{border-style:dashed;opacity:.45}
+.small{min-height:36px;padding:4px 10px;font-size:14px}
+.tools{margin-top:10px;flex-wrap:wrap}
+.bad{color:var(--bad)}
+summary{cursor:pointer;min-height:32px}
+</style>
+</head>
+<body>
+
+<main>
+<h1>Maqsadlarim</h1>
+<div class="mute" id="summary"></div>
+<div id="list"></div>
+<form class="card" id="form">
+  <div class="row"><input id="name" maxlength="60" placeholder="Yangi maqsad" aria-label="Yangi maqsad"><button>Qo'shish</button></div>
+  <div class="mute" id="limit"></div>
+</form>
+<details class="card" id="archiveBox"><summary>Arxiv</summary><div id="archive"></div></details>
+<details class="card"><summary>Zaxira nusxa</summary>
+  <p class="mute">Ma'lumot faqat shu brauzerda saqlanadi. Vaqti-vaqti bilan nusxa olib turing.</p>
+  <div class="row tools"><button id="export">Nusxani yuklab olish</button><button id="importBtn">Nusxadan tiklash</button></div>
+  <input type="file" id="file" accept=".json,application/json" hidden>
+</details>
+<p class="mute bad" id="msg" role="status"></p>
+</main>
+<script>
+const KEY='maqsadTracker.v1', MAX=3;
+const $=id=>document.getElementById(id);
+const say=t=>$('msg').textContent=t;
+let goals=[], editing=null, confirming=null;
+
+const valid=a=>Array.isArray(a)&&a.every(g=>g&&typeof g.id==='string'&&typeof g.name==='string'&&typeof g.created==='string'&&Array.isArray(g.done))&&a.filter(g=>!g.archived).length<=MAX;
+
+try{
+  const raw=localStorage.getItem(KEY);
+  if(raw){const d=JSON.parse(raw); if(valid(d)) goals=d; else throw 0;}
+}catch(e){say("Saqlangan ma'lumotni o'qib bo'lmadi.");}
+
+function save(){
+  try{localStorage.setItem(KEY,JSON.stringify(goals));say('');}
+  catch(e){say("Saqlanmadi! Brauzer xotirasi yopiq yoki to'la.");}
+}
+// Telefonning mahalliy sanasi: YYYY-MM-DD
+function key(offset=0){
+  const d=new Date(); d.setHours(12,0,0,0); d.setDate(d.getDate()-offset);
+  return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+}
+function streak(g){
+  const s=new Set(g.done);
+  let i=s.has(key())?0:1, n=0;
+  while(s.has(key(i))){n++;i++;}
+  return n;
+}
+function el(tag,cls,text){
+  const e=document.createElement(tag);
+  if(cls) e.className=cls;
+  if(text!==undefined) e.textContent=text;
+  return e;
+}
+function btn(text,fn,cls='small'){
+  const b=el('button',cls,text); b.type='button'; b.onclick=fn; return b;
+}
+function change(fn){fn();confirming=null;save();render();}
+
+function card(g){
+  const c=el('section','card');
+  if(editing===g.id){
+    const f=el('form','row'), i=el('input');
+    i.value=g.name; i.maxLength=60;
+    f.append(i,el('button','','Saqlash'));
+    f.onsubmit=e=>{e.preventDefault();const v=i.value.trim();if(v)change(()=>{g.name=v;editing=null;});};
+    c.append(f);
+  } else c.append(el('h2','',g.name));
+
+  c.append(el('div','mute','Ketma-ket: '+streak(g)+' kun'));
+  const today=key(), done=g.done.includes(today);
+  const b=btn(done?'✓ Bugun bajarildi (bekor qilish)':'Bugun bajardim',()=>change(()=>{
+    g.done=done?g.done.filter(d=>d!==today):[...g.done,today];
+  }),'big'+(done?' done':''));
+  b.setAttribute('aria-pressed',done);
+  c.append(b);
+
+  const week=el('div','week'); let got=0, total=0;
+  for(let i=6;i>=0;i--){
+    const k=key(i), on=g.done.includes(k), active=k>=g.created;
+    if(active){total++; if(on) got++;}
+    const col=el('div','',['Ya','Du','Se','Ch','Pa','Ju','Sh'][new Date(k+'T12:00').getDay()]);
+    col.append(el('div','day'+(on?' on':'')+(active?'':' none'),String(Number(k.slice(8)))));
+    week.append(col);
+  }
+  c.append(week,el('div','mute','Oxirgi 7 kun: '+got+'/'+total));
+
+  const t=el('div','row tools');
+  t.append(
+    btn('Tahrirlash',()=>{editing=g.id;confirming=null;render();}),
+    btn('Arxivlash',()=>change(()=>g.archived=true)),
+    delBtn(g)
+  );
+  c.append(t);
+  return c;
+}
+// Ikki marta bosib o'chirish
+function delBtn(g){
+  const sure=confirming===g.id;
+  return btn(sure?"Rostdan o'chirilsinmi?":"O'chirish",()=>{
+    if(sure) change(()=>goals=goals.filter(x=>x!==g));
+    else{confirming=g.id;render();}
+  },'small bad');
+}
+function render(){
+  const act=goals.filter(g=>!g.archived), arch=goals.filter(g=>g.archived);
+  $('list').replaceChildren(...act.map(card));
+
+  let got=0,total=0;
+  act.forEach(g=>{for(let i=0;i<7;i++){const k=key(i);if(k>=g.created){total++;if(g.done.includes(k))got++;}}});
+  $('summary').textContent=act.length
+    ?'Bugun: '+act.filter(g=>g.done.includes(key())).length+'/'+act.length+' · 7 kunlik natija: '+Math.round(got/total*100)+'%'
+    :"Birinchi maqsadingizni qo'shing.";
+
+  const full=act.length>=MAX;
+  $('name').disabled=full; $('form').querySelector('button').disabled=full;
+  $('limit').textContent=full?"3 ta faol maqsad to'ldi. Yangisi uchun birini arxivlang.":act.length+'/'+MAX+' faol';
+
+  $('archiveBox').hidden=!arch.length;
+  $('archive').replaceChildren(...arch.map(g=>{
+    const d=el('div','card'), t=el('div','row tools');
+    const back=btn('Qaytarish',()=>change(()=>g.archived=false));
+    back.disabled=full;
+    t.append(back,delBtn(g));
+    d.append(el('h2','',g.name),t);
+    return d;
+  }));
+}
+$('form').onsubmit=e=>{
+  e.preventDefault();
+  const name=$('name').value.trim();
+  if(!name||goals.filter(g=>!g.archived).length>=MAX) return;
+  change(()=>goals.push({id:Date.now().toString(36)+Math.random().toString(36).slice(2),name,created:key(),done:[],archived:false}));
+  $('name').value='';
+};
+$('export').onclick=()=>{
+  const a=el('a');
+  a.href=URL.createObjectURL(new Blob([JSON.stringify(goals)],{type:'application/json'}));
+  a.download='maqsadlar-'+key()+'.json';
+  a.click();
+  setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+};
+$('importBtn').onclick=()=>$('file').click();
+$('file').onchange=async e=>{
+  const f=e.target.files[0]; if(!f) return;
+  try{
+    const d=JSON.parse(await f.text());
+    if(!valid(d)) throw 0;
+    change(()=>goals=d);
+    say('Nusxadan tiklandi.');
+  }catch(err){say("Bu fayl mos emas. Hech narsa o'zgarmadi.");}
+  e.target.value='';
+};
+// Yarim tundan keyin sana yangilansin
+let shown=key();
+function tick(){if(key()!==shown){shown=key();render();}}
+document.addEventListener('visibilitychange',tick);
+setInterval(tick,60000);
+render();
+</script>
+
+</body>
+</html>
